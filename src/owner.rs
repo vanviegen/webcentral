@@ -65,6 +65,9 @@ impl Owner {
 
     fn resolve(uid: u32, gid: u32) -> Owner {
         let user = nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid)).ok().flatten();
+        // The account's primary group rather than the directory's: newuidmap refuses a process
+        // whose gid is not the one in passwd, and the directory's is whichever was seen first.
+        let gid = user.as_ref().map_or(gid, |u| u.gid.as_raw());
         let name = user
             .as_ref()
             .map(|u| u.name.clone())
@@ -240,7 +243,10 @@ impl Owner {
     /// wanted - and answers from the host as it is now rather than as it was at startup.
     pub fn explain(&self, output: &str, dir: &Path) -> Option<String> {
         // Each is a phrase podman writes and the thing it does not say. `{user}` is this owner.
-        const HINTS: [(&str, &str); 5] = [
+        const HINTS: [(&str, &str); 6] = [
+            ("Target process is owned by a different user",
+             "newuidmap only maps ids for a process running with {user}'s primary group from \
+              /etc/passwd. Start webcentral with that group, or as root."),
             ("could not find pasta",
              "Rootless podman gives a container its network with pasta, which this host has not \
               got. Install your distribution's passt package (Debian and Ubuntu: apt install \

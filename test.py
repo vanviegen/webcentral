@@ -5284,7 +5284,9 @@ def test_podman_runs_as_the_project_owner(t):
     for root, dirs, files in os.walk(project_dir):
         for name in dirs + files:
             os.chown(os.path.join(root, name), uid, gid)
-    os.chown(project_dir, uid, gid)
+    # A group other than the owner's own, as a shared directory often has: podman must still run
+    # with the owner's primary group, since newuidmap refuses any other
+    os.chown(project_dir, uid, 0)
 
     t.assert_http('/', check_body='podman ok', timeout=300)
 
