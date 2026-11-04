@@ -1092,6 +1092,9 @@ To compile without HTTP/3 (QUIC) support and dependencies, use `cargo build --no
 
 ## Changelog
 
+2026-10-10 (3.0.6):
+  - **A project whose directory belongs to a group other than its owner's own now starts.** A root webcentral ran podman with the directory's group (`users`, say) rather than the owner's primary group, and `newuidmap` refuses any other - so every start failed with `Target process is owned by a different user`, and the hint offered was to install a package that was already there.
+
 2026-09-11 (3.0.5):
   - **The Let's Encrypt account is kept**, in `account.json` beside the certificates, instead of a new one being registered on every start. A `CAA` record can name the account allowed to issue for a domain (`accounturi=`), which no account that only lives until the next restart can ever satisfy - and Let's Encrypt counts new accounts per IP address. The account's URI is logged when it is loaded or created, so it can be put in such a record, and a refusal naming `CAA` repeats it. A changed `--email` is sent on to the certificate authority, which registering afresh every time used to take care of by itself.
 
