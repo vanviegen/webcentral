@@ -72,8 +72,12 @@ impl Service<Uri> for AnyConnector {
                         .host()
                         .ok_or("an https target must name a host")?
                         .to_string();
-                    let port = req.port_u16().unwrap_or(443);
-                    let tcp = TcpStream::connect((host.as_str(), port)).await?;
+                    // hyper's connector rather than `TcpStream::connect`, which tries a name's
+                    // addresses one after the other: this one races IPv6 against IPv4 (happy
+                    // eyeballs), so an unroutable AAAA costs 300ms instead of a SYN timeout.
+                    let mut http = HttpConnector::new();
+                    http.enforce_http(false);
+                    let tcp = http.call(req).await?.into_inner();
                     // The name is verified against the certificate, so a proxied upstream is
                     // authenticated rather than merely encrypted.
                     let name = rustls::pki_types::ServerName::try_from(host)?;

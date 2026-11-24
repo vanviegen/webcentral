@@ -1092,6 +1092,9 @@ To compile without HTTP/3 (QUIC) support and dependencies, use `cargo build --no
 
 ## Changelog
 
+2026-11-24 (3.0.7):
+  - **`proxy https://...` races IPv6 against IPv4**, as a plain `http://` proxy already did, instead of trying a name's addresses one after the other - so an upstream with an AAAA record this host cannot reach no longer waits for that connection to time out first.
+
 2026-10-10 (3.0.6):
   - **A project whose directory belongs to a group other than its owner's own now starts.** A root webcentral ran podman with the directory's group (`users`, say) rather than the owner's primary group, and `newuidmap` refuses any other - so every start failed with `Target process is owned by a different user`, and the hint offered was to install a package that was already there.
 
