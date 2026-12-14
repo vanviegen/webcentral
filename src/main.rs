@@ -145,6 +145,9 @@ Type=simple
 ExecStart={} {}
 Restart=always
 RestartSec=3
+# Containers live in this unit's cgroup, and the default (stop) answers the kernel killing a
+# process of one project that ran out of memory by stopping all of them, webcentral included.
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

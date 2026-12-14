@@ -135,6 +135,9 @@ pub struct ServerConfig {
     pub shutdown_time: u64,
     /// Seconds to wait for the port to answer before declaring the startup failed.
     pub startup_time: u64,
+    /// How many requests the service is given at once, a request counting until the service
+    /// starts answering it; 0 is no limit. Twice as many wait in line, the rest are turned away.
+    pub max_concurrent: u32,
     /// Which files restart this server. Defaults to `DEFAULT_INCLUDES`, or to everything for a
     /// service built from a Dockerfile.
     pub reload_include: Vec<String>,
@@ -182,6 +185,7 @@ impl ServerConfig {
             env: Vec::new(),
             shutdown_time: 300,
             startup_time: 60,
+            max_concurrent: 16,
             reload_include: Vec::new(),
             reload_exclude: Vec::new(),
             sidecars: Vec::new(),
@@ -1541,20 +1545,25 @@ impl<'a> Builder<'a> {
                 continue;
             }
 
-            // Settings that govern a lifecycle of one's own. A sidecar has none - it lives and
-            // dies with its parent, whose reload rules and timing also cover it - so accepting
-            // these would silently mean nothing.
+            // Settings that govern a lifecycle of one's own, or requests routed here. A sidecar
+            // has neither - it lives and dies with its parent, whose reload rules and timing also
+            // cover it, and only its peers talk to it - so accepting these would silently mean
+            // nothing.
             if depth > 0
                 && matches!(
                     key.text.as_str(),
-                    "reload_include" | "reload_exclude" | "shutdown_time" | "startup_time"
+                    "reload_include"
+                        | "reload_exclude"
+                        | "shutdown_time"
+                        | "startup_time"
+                        | "max_concurrent"
                 )
             {
                 self.scanner.error_at(
                     key.pos,
                     format!(
                         "'{}' is not available in a sidecar - a sidecar lives and dies with its \
-                         parent, whose reload rules and timing cover it",
+                         parent, whose reload rules and timing cover it, and is sent no requests",
                         key.text
                     ),
                 );
@@ -1594,6 +1603,17 @@ impl<'a> Builder<'a> {
             "startup_time" => {
                 if let Some(value) = self.duration_value() {
                     server.startup_time = value;
+                }
+            }
+            "max_concurrent" => {
+                let Some(word) = self.scanner.read_word() else { return };
+                let text = self.expand(&word);
+                match text.parse() {
+                    Ok(value) => server.max_concurrent = value,
+                    Err(_) => self.scanner.error_at(
+                        word.pos,
+                        format!("Expected a number of requests (0 for no limit), got '{}'", text),
+                    ),
                 }
             }
             "reload_include" => {

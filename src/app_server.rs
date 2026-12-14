@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::process::Command;
-use tokio::sync::{mpsc, watch, Mutex, Notify};
+use tokio::sync::{mpsc, watch, Mutex, Notify, Semaphore, SemaphorePermit};
 use tokio::time::sleep;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +133,15 @@ pub struct AppServer {
     /// restart and the one worth saying out loud - a service whose image is not there yet cannot
     /// start, however ready everything around it is.
     building: std::sync::atomic::AtomicBool,
+    /// The requests the service is working on an answer for: `max_concurrent` permits.
+    slots: Semaphore,
+    /// Those and the ones waiting for a slot: three times as many permits, so that twice as many
+    /// wait as are being handled. A request that finds none is turned away.
+    line: Semaphore,
+    turned_away: AtomicU64,
+    /// When turning requests away was last logged: a service too busy to answer is no reason to
+    /// write a line per request it did not get.
+    turned_away_logged: std::sync::Mutex<Option<Instant>>,
     /// When the service was last used - a request arriving or finishing, or the service coming up.
     /// Read by the dashboard from outside any runtime and taken by a `Drop`, neither of which can
     /// await, so a plain mutex rather than tokio's.
@@ -188,6 +197,13 @@ impl Drop for Use {
     }
 }
 
+/// A request's place among those its service is given at once - see `AppServer::admit`.
+#[must_use = "the place is given up when this is dropped, so it has to be bound"]
+pub struct Turn<'a> {
+    _line: SemaphorePermit<'a>,
+    _slot: SemaphorePermit<'a>,
+}
+
 /// Clears the building flag however the preparation task ends, including the early return when
 /// the parent's image cannot be made at all.
 struct BuildGuard(Arc<AppServer>);
@@ -208,8 +224,16 @@ impl AppServer {
         let (state_tx, state_rx) = watch::channel(AppState::Stopped);
         let (stop_tx, stop_rx) = mpsc::channel(8);
         let (finished_tx, finished_rx) = watch::channel(false);
+        let slots = match config.max_concurrent {
+            0 => Semaphore::MAX_PERMITS / 3,
+            limit => limit as usize,
+        };
 
         let server = Arc::new(AppServer {
+            slots: Semaphore::new(slots),
+            line: Semaphore::new(slots * 3),
+            turned_away: 0.into(),
+            turned_away_logged: std::sync::Mutex::new(None),
             reload: Matcher::new(&config.reload_include, &config.reload_exclude),
             prepared: Mutex::new(std::collections::HashMap::new()),
             config,
@@ -335,6 +359,10 @@ impl AppServer {
         self.active_upgrades.load(Ordering::Relaxed)
     }
 
+    pub fn turned_away(&self) -> u64 {
+        self.turned_away.load(Ordering::Relaxed)
+    }
+
     /// Whether this service is still getting its image, and so cannot start yet.
     pub fn building(&self) -> bool {
         self.building.load(Ordering::Relaxed)
@@ -383,6 +411,32 @@ impl AppServer {
     /// dropped. Unlike a request it never starts anything: it can only exist on a running service.
     pub fn hold_upgrade(self: &Arc<Self>) -> Use {
         self.hold(Held::Upgrade)
+    }
+
+    /// Take a place among the requests the service is given at once, waiting in line for one when
+    /// they are all taken - or `None` when the line is full too, which is a request to turn away.
+    ///
+    /// Held until the service *starts* answering, not until its answer is complete: what a busy
+    /// service runs out of is room to work on requests, and an answer still flowing - an event
+    /// stream, a download to a slow client, an open WebSocket - is held open on purpose and may
+    /// number in the thousands. Taken before the service is waited for, so a cold start is not
+    /// answered by handing it everything that piled up meanwhile.
+    pub async fn admit(&self) -> Option<Turn<'_>> {
+        let Ok(line) = self.line.try_acquire() else {
+            let total = self.turned_away.fetch_add(1, Ordering::Relaxed) + 1;
+            let mut logged = self.turned_away_logged.lock().unwrap();
+            if logged.map_or(true, |at| at.elapsed() >= Duration::from_secs(10)) {
+                *logged = Some(Instant::now());
+                self.log(&format!(
+                    "Too busy: max_concurrent ({}) requests being handled and twice as many waiting, \
+                     so turning requests away with a 503 ({} so far)",
+                    self.config.max_concurrent, total
+                ));
+            }
+            return None;
+        };
+        let slot = self.slots.acquire().await.expect("never closed");
+        Some(Turn { _line: line, _slot: slot })
     }
 
     /// Wait until the server is serving, starting it if needed. The returned guard is what says

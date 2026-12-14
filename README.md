@@ -484,6 +484,7 @@ service {                         # no name, so it is called "default"
 | `user` | Who the container runs as *inside* - see **Container user** below. |
 | `shutdown_time` | Idle time before stopping again. `0` keeps it running. Default `300` (seconds; `90s`, `5m` and `2h` also work). |
 | `startup_time` | How long to wait for the port to answer before giving up. Default `60`. |
+| `max_concurrent` | How many requests it is given at once - see **Busy services** below. Default `16`; `0` is no limit. |
 | `reload_include` | Which files restart it. Defaults to the built-in list below, or to everything for a `dockerfile` service. |
 | `reload_exclude` | Which of those to ignore anyway. |
 | `env { }` | Environment variables for the command. |
@@ -532,6 +533,33 @@ service web {
 match /api/(.*) { serve api }
 serve web
 ```
+
+### Busy services
+
+A service is handed at most `max_concurrent` requests at a time - sixteen, unless it says
+otherwise. Twice as many wait in line for their turn, and anything beyond that is answered `503 Service Unavailable` at once - said in the
+project's log (once every ten seconds while it lasts, not per request) and counted on the status
+page. Most applications take whatever they are sent and work on all of it at the same time, so
+without a limit a flood of requests becomes a flood of memory, and on a shared machine that is
+everybody's problem: a request waiting in webcentral costs next to nothing, one being worked on by
+an application costs whatever the application needs for it.
+
+A request counts from when it arrives until the service *starts* answering it. An answer still
+being delivered does not: an event stream (SSE), a large download to a slow client and an open
+WebSocket are all held open on purpose, and take no place once they are under way. **Long polling
+does** - a request that is deliberately left unanswered cannot be told from one that is slow - so
+an application with more than a handful of long-polling clients has to raise it:
+
+```ini
+service {
+  command = node server.js
+  max_concurrent = 1000        # or 0 for no limit at all
+}
+```
+
+Lower it for an application whose requests are heavy; `max_concurrent = 4` is a sound choice for
+something that needs a hundred megabytes per request. Only requests routed to a service count -
+static files, `forward` and `proxy` are not limited.
 
 ### Dockerfiles
 
@@ -1029,7 +1057,7 @@ log "${method} ${path}"
 | `--http3` | Also serve HTTP/3 (QUIC) on the HTTPS port. |
 | `--redirect-http=BOOL` | Redirect HTTP to HTTPS. Default: `true` when both listeners are enabled. |
 | `--redirect-www=BOOL` | Auto-redirect between `example.com` and `www.example.com`. Default: `true`. |
-| `--systemd` | Install a systemd unit running webcentral as it was invoked, then start it. |
+| `--systemd` | Install a systemd unit running webcentral as it was invoked, then start it. The unit sets `OOMPolicy=continue`: containers live in webcentral's cgroup, and systemd's default is to stop the whole unit - every project - when the kernel kills one process in it for want of memory. |
 | `--prune-logs=DAYS` | Days to keep log files. Default: `28`. Set to `0` to disable pruning. |
 | `--acme-url=URL` | ACME directory URL. Default: Let's Encrypt (`https://acme-v02.api.letsencrypt.org/directory`). |
 | `--acme-version=VER` | ACME protocol version. Default: `draft-11`. |
@@ -1092,7 +1120,9 @@ To compile without HTTP/3 (QUIC) support and dependencies, use `cargo build --no
 
 ## Changelog
 
-2026-11-24 (3.0.7):
+2026-12-14 (3.1.0):
+  - **A service is given at most `max_concurrent` requests at once** (default `16`), twice as many wait in line, and the rest get a `503` - so a site that is overrun sheds what it cannot handle instead of working on all of it at once and taking the machine's memory with it. A request counts until the service starts answering, so event streams, downloads and WebSockets take no place while they are open. An application with more than a handful of *long-polling* clients has to raise it (`0` is no limit).
+  - **The systemd unit sets `OOMPolicy=continue`.** Containers live in webcentral's cgroup, and by default systemd answers the kernel killing one process there for want of memory by stopping the whole unit: one project running out of memory took webcentral and every other project down with it. An existing installation gets it by running `--systemd` again, or by adding the line under `[Service]` with `sudo systemctl edit webcentral` and restarting.
   - **`proxy https://...` races IPv6 against IPv4**, as a plain `http://` proxy already did, instead of trying a name's addresses one after the other - so an upstream with an AAAA record this host cannot reach no longer waits for that connection to time out first.
 
 2026-10-10 (3.0.6):

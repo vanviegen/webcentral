@@ -2536,6 +2536,104 @@ service {
 
 
 @test
+def test_max_concurrent_bounds_what_a_service_is_given(t):
+    """A service is handed `max_concurrent` requests at once, twice as many wait, the rest get a 503.
+
+    A request counts until the service starts answering it - so an event stream or a WebSocket,
+    held open on purpose, takes no place once it is under way.
+    """
+    import threading
+    t.write_file('app.py', '''
+import os, time, threading, http.server
+lock, active, peak = threading.Lock(), 0, 0
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        global active, peak
+        if self.path == '/slow':
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(1.5)
+            with lock:
+                active -= 1
+            self.answer(str(peak))
+        elif self.path == '/events':
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            self.wfile.write(b'data: hi\\n\\n')
+            self.wfile.flush()
+            time.sleep(30)
+        elif self.path == '/ws':
+            self.send_response(101)
+            self.send_header('Upgrade', 'websocket')
+            self.send_header('Connection', 'Upgrade')
+            self.end_headers()
+            time.sleep(30)
+        else:
+            self.answer('quick')
+    def answer(self, text):
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(text)))
+        self.end_headers()
+        self.wfile.write(text.encode())
+    def log_message(self, *args): pass
+server = http.server.ThreadingHTTPServer(('', int(os.environ['PORT'])), Handler)
+server.daemon_threads = True
+server.serve_forever()
+''')
+    config = '''
+service {
+  command = python3 -u app.py
+  max_concurrent = %s
+}
+match /status { project_dashboard }
+'''
+    t.write_file('webcentral.conf', config % 2)
+
+    # Seven at once, onto a service that still has to start: two are handled, four wait their
+    # turn, and the seventh is turned away rather than left to pile up.
+    answers = []
+    def slow():
+        conn = http.client.HTTPConnection('localhost', t.port, timeout=30)
+        conn.request('GET', '/slow', headers={'Host': t.current_test_domain})
+        response = conn.getresponse()
+        answers.append((response.status, response.read().decode()))
+    threads = [threading.Thread(target=slow) for _ in range(7)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(status for status, _ in answers) == [200] * 6 + [503], answers
+    # Each answer carries the most the service had seen at once
+    assert max(body for status, body in answers if status == 200) == '2', answers
+    t.assert_log('Too busy: max_concurrent (2)', count=1)
+    body = t.assert_http('/status', check_body='Handles at once')
+    assert '2 requests' in body and '1 turned away' in body, body
+
+    # Two event streams and two WebSockets, all still open - and still room for a request
+    held = []
+    for path, upgrade, expect in [('/events', '', b'data: hi'), ('/ws', 'Connection: Upgrade\r\nUpgrade: websocket\r\n', b' 101 ')] * 2:
+        sock = socket.create_connection(('localhost', t.port))
+        sock.settimeout(5)
+        sock.sendall(f'GET {path} HTTP/1.1\r\nHost: {t.current_test_domain}\r\n{upgrade}\r\n'.encode())
+        received = b''
+        while expect not in received:
+            received += sock.recv(1000)
+        held.append(sock)
+    t.assert_http('/', check_body='quick')
+    for sock in held:
+        sock.close()
+
+    # 0 is no limit at all, and anything that is not a number is reported
+    t.write_file('webcentral.conf', config % 0)
+    t.await_log('Stopping due to file changes: webcentral.conf')
+    t.assert_http('/', check_body='quick', timeout=20)
+    t.write_file('webcentral.conf', config % 'lots')
+    t.await_log("Expected a number of requests (0 for no limit), got 'lots'", timeout=10)
+
+
+@test
 def test_waiting_request_is_answered_when_the_project_goes(t):
     """A request waiting on a start must be answered when its project is torn down under it.
 

@@ -294,6 +294,9 @@ else the script can answer with. See **Internal redirects** in the README.
 
 - **If the project already has a `Dockerfile`, delete the service block** and let it be used. The
   Dockerfile answers every question webcentral would otherwise ask, in any language.
+- **Raise `max_concurrent` if the application long-polls.** A service is given sixteen requests
+  at once by default, and a request held open unanswered counts as one for as long as it is. Event
+  streams and WebSockets do not. See **Busy services** in the README.
 - **Move secrets into a `.env`.** `webcentral.conf` lives in the project directory and usually in
   git; a `.env` does not have to, and is read without a line asking for it (`env_file` reads any
   other). Its keys are `${env:KEY}`, and a bare `KEY` in an `env`

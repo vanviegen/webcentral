@@ -40,6 +40,15 @@ pub fn body_from<T: Into<Bytes>>(data: T) -> StreamBody {
     BoxBody::new(Full::new(data.into()).map_err(|e: std::convert::Infallible| anyhow::anyhow!("{}", e)))
 }
 
+/// What a request gets when its service has all the requests it takes at once, and a full line
+/// waiting. A response rather than an error: errors are logged one by one, and being overrun is
+/// exactly when that must not happen - the service says so itself, once in a while.
+fn too_busy() -> Response<StreamBody> {
+    let mut response = Response::new(body_from("Service Unavailable"));
+    *response.status_mut() = http::StatusCode::SERVICE_UNAVAILABLE;
+    response
+}
+
 /// A response body carrying the request's `Use` guard, so the service counts as in use until the
 /// body is done - streamed to its end, or dropped along with a client that went away. `send`
 /// returns when the upstream's *headers* arrive; giving the guard back there would let the idle
@@ -127,6 +136,8 @@ fn describe_service(config: &crate::config::ServerConfig, grouped: bool) -> Serv
         copy: config.copy.clone(),
         shutdown_time: None,
         startup_time: None,
+        max_concurrent: None,
+        turned_away: 0,
         reload_include: Vec::new(),
         reload_exclude: Vec::new(),
         env: masked_env(&config.env),
@@ -370,6 +381,8 @@ impl Project {
                     idle_seconds: Some(server.idle_seconds()),
                     shutdown_time: Some(config.shutdown_time),
                     startup_time: Some(config.startup_time),
+                    max_concurrent: Some(config.max_concurrent),
+                    turned_away: server.turned_away(),
                     reload_include: mark_defaults(&config.reload_include, &includes),
                     reload_exclude: mark_defaults(&config.reload_exclude, &excludes),
                     sidecars: config
@@ -401,6 +414,8 @@ impl Project {
                     let Some(server) = self.server(&name) else {
                         anyhow::bail!("502 no server named '{}'", name);
                     };
+                    // A WebSocket's turn ends with its handshake, when `upgrade` returns.
+                    let Some(_turn) = server.admit().await else { return Ok(too_busy()) };
                     let _serving = server.wait_until_ready().await?;
                     let connector = server.connector().await?;
                     self.clone().upgrade(connector, req, Some(server.clone())).await?
@@ -533,6 +548,8 @@ impl Project {
                 let Some(server) = self.server(&name) else {
                     anyhow::bail!("502 no server named '{}'", name);
                 };
+                // Given up when `send` returns, which is when the service starts answering.
+                let Some(_turn) = server.admit().await else { return Ok(too_busy()) };
                 let serving = server.wait_until_ready().await?;
                 let client = server.http_client().await?;
                 self.send(client, req, Some(serving)).await

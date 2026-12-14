@@ -47,9 +47,10 @@ value with webcentral's own default marked, since "unset" is not an answer to wh
 
 Settings are a nested table too, a row per setting. A service's row holds one of the same shape
 (image, command, state, port, project dir, user,
-mounts, packages, build, copies, timeouts, reload rules, environment), and a sidecar's row inside
-*that* holds another - so the nesting on the page is the nesting in the configuration, and a
-sidecar simply has no rows for the questions its parent answers (state, timeouts, reload rules).
+mounts, packages, build, copies, timeouts, requests at once, reload rules, environment), and a
+sidecar's row inside *that* holds another - so the nesting on the page is the nesting in the
+configuration, and a sidecar simply has no rows for the questions its parent answers (state,
+timeouts, requests at once, reload rules).
 A row no service answers is dropped, which is what keeps a two-line project from showing sixteen
 empty ones. `Port` is one row rather than three, since the container port, the host port and the
 `<name>.internal` address are the same question asked from three places. `user = project` is
@@ -330,6 +331,17 @@ the listener readable). `main` also raises `RLIMIT_NOFILE` to the hard limit at 
 - `Notify` state_changed - Wakes lifecycle_task when pending_requests changes; nothing polls for
   it, since the counter only ever moves through `hold`/`Use::drop` and a permit covers a
   notification landing between the read and the wait
+- Two `Semaphore`s, `slots` and `line` - `max_concurrent` (default 16, 0 for none) is how many
+  requests a service is handed at once. `AppServer::admit` takes a `line` permit without waiting
+  (three times as many as slots, so twice as many wait as are being handled; none left is a 503) and then
+  waits for a slot. Both are given back when the service *starts answering* - `send` returning,
+  or an upgrade's handshake - not when the body ends: an event stream, a download to a slow
+  client and a WebSocket are open on purpose, and counting them would make any default wrong for
+  somebody. Long polling does hold a slot, there being nothing to tell it from a slow request by.
+  Taken *before* `wait_until_ready`, so a cold start is bounded too. The line is bounded by count
+  rather than by time because a timed line grows with the arrival rate, and it is webcentral's
+  memory it grows in. A turned-away request is a response, not an error (errors are logged one
+  by one), and is logged by the service at most once per ten seconds
 - `Mutex<Option<AppConnection>>` - Dynamic port/client per restart cycle
 - `Mutex<Instant>` last_activity - Set when a request arrives or finishes and when the service comes
   up. Starting counts, so however long a start took the service cannot come up already overdue and
@@ -346,6 +358,14 @@ the listener readable). `main` also raises `RLIMIT_NOFILE` to the hard limit at 
 ### Process Management
 
 **Graceful shutdown:** On stop signal, SIGTERM with 5s grace period then SIGKILL. Processes killed via reference to avoid racing with restart.
+
+**Running out of memory:** rootless containers stay in webcentral's own cgroup, so the unit
+`--systemd` writes sets `OOMPolicy=continue` - the default (`stop`) has systemd stop the whole
+unit when the kernel kills any one process in it. Containers have no memory limit of their own:
+one needs a cgroup the owner may write to, which a user without a systemd session does not have.
+`max_concurrent` is what bounds a service instead. There is deliberately no rate limiter: memory
+follows how many requests are being worked on, not how fast they arrive, and a rate that suits
+one application starves or fails to protect the next.
 
 **Process shutdown** listens for SIGINT *and* SIGTERM (systemd and `podman stop` send the latter),
 and `stop_all_projects` awaits each server's `wait_finished` - a watch flag the lifecycle task sets

@@ -54,6 +54,10 @@ pub struct ServiceStatus {
     /// Idle seconds before it is stopped again, 0 being never. Empty for a sidecar.
     pub shutdown_time: Option<u64>,
     pub startup_time: Option<u64>,
+    /// How many requests it is given at once, 0 being any number, and how many it was too busy
+    /// to take. Empty for a sidecar.
+    pub max_concurrent: Option<u32>,
+    pub turned_away: u64,
     /// What restarts it: each pattern, and whether it came from webcentral's own default set
     /// rather than from the service.
     pub reload_include: Vec<(String, bool)>,
@@ -392,6 +396,20 @@ fn render_service(service: &ServiceStatus, owner: &str) -> String {
     add(
         "Start times out",
         service.startup_time.map_or(String::new(), |t| escape(&format_idle(t))),
+    );
+    add(
+        "Handles at once",
+        match service.max_concurrent {
+            Some(0) => "<span class=\"none\">any number of requests</span>".to_string(),
+            Some(limit) => {
+                let mut notes = Vec::new();
+                if service.turned_away > 0 {
+                    notes.push(format!("{} turned away", service.turned_away));
+                }
+                format!("{} requests{}", limit, note(&notes))
+            }
+            None => String::new(),
+        },
     );
     add("Restart includes", watched(&service.reload_include));
     add("Restart excludes", watched(&service.reload_exclude));
