@@ -21,3 +21,4 @@ ENV PATH=/home/dev/.cargo/bin:$PATH
 RUN echo 'export PATH=/home/dev/.cargo/bin:$PATH' >> /home/dev/.bashrc
 
 CMD ["bash", "-lc", "cargo run -- --help"]
+LABEL tps.deploy="./release.sh"
