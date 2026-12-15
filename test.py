@@ -2439,7 +2439,7 @@ socketserver.TCPServer(('', int(os.environ['PORT'])), Handler).serve_forever()
     t.write_file('webcentral.conf', '''
 service {
   command = python3 -u app.py
-  startup_time = 2
+  startup_time = 5
 }
 ''')
 
@@ -2477,7 +2477,7 @@ socketserver.TCPServer(('', int(os.environ['PORT'])), Handler).serve_forever()
     t.write_file('webcentral.conf', '''
 service {
   command = python3 -u app.py
-  startup_time = 2
+  startup_time = 5
   shutdown_time = 1
 }
 ''')
