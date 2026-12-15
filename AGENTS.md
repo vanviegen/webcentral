@@ -261,11 +261,10 @@ request.
   `include-exclude-watcher` crate's `Matcher`. It is not
   debounced at the watcher: a debounce window is global to it, and the crate reports only the
   first path of a batch, so a busy moment on one project would swallow another's event. Each
-  project debounces its own changes instead. `Project::reload` ignores an event whose file mtime
-  equals the snapshot taken when the project loaded (the watcher runs from before any project
-  exists, so the write that created a project can be reported just after it was built); it
-  compares for *difference* rather than newness because deploy tools like `rsync -a` preserve
-  mtimes
+  project debounces its own changes instead, ignoring any file whose ctime predates the project
+  being read (`Project::changed_since_read`): the watcher runs from before any project exists,
+  so the writes a project - and the services it starts - were built from can be reported just
+  after it was. ctime rather than mtime because deploy tools like `rsync -a` set mtimes
 - Certificate acquisition - One task per domain, stored in `DomainInfo::cert_task` and aborted
   when that is dropped
 

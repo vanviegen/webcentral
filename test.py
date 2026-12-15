@@ -4586,7 +4586,9 @@ while True:
     
     while True:
         try:
-            sock.settimeout(2)  # Short timeout to detect stalls
+            # Short timeout to detect stalls - once anything arrived, as the first byte waits on
+            # the container starting
+            sock.settimeout(2 if received_data else 20)
             chunk = sock.recv(1024)
             if not chunk:
                 break

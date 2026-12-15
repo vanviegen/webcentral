@@ -184,9 +184,10 @@ pub struct Project {
     /// map, so counting a statement is one relaxed atomic add and the dashboard can say what the
     /// script actually does rather than what it says.
     stmt_counts: Box<[AtomicU64]>,
-    /// The project files' mtimes from just before the configuration was read, so an event that
-    /// merely reports the write this project was built from can be told from a real change.
-    project_file_mtimes: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    /// The kernel's coarse clock from just before the configuration was read, as `(secs, nsecs)`:
+    /// what a file's ctime is stamped from, so an event that merely reports a write this project
+    /// was built from can be told from a real change (`changed_since_read`).
+    read_at: (i64, i64),
     /// The configuration's constants plus `$domain`, copied into every request.
     vars: script::Vars,
     /// Who the project belongs to, and so who its containers run as.
@@ -199,17 +200,14 @@ pub struct Project {
 
 impl Project {
     pub fn new(dir: &Path, domain: String, prune_logs: i64) -> Result<Arc<Project>> {
-        // Snapshotted *before* the configuration is read: a write landing during the read makes
-        // the later event differ from the snapshot, which errs towards one redundant reload
-        // rather than a missed one.
-        let project_file_mtimes = crate::config::PROJECT_FILES
-            .iter()
-            .map(|f| {
-                let path = dir.join(f);
-                let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-                (path, mtime)
-            })
-            .collect();
+        // Taken *before* the configuration is read: a write landing during the read then counts
+        // as a change, which errs towards one redundant restart rather than a missed one.
+        let read_at = {
+            let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: `now` is a valid timespec for the call to fill in.
+            unsafe { libc::clock_gettime(libc::CLOCK_REALTIME_COARSE, &mut now) };
+            (now.tv_sec as i64, now.tv_nsec as i64)
+        };
         let config = ProjectConfig::load(dir)?;
         let stmt_counts = (0..config.stmt_count).map(|_| AtomicU64::new(0)).collect();
         let owner = Owner::of(dir);
@@ -253,7 +251,7 @@ impl Project {
             total_requests: 0.into(),
             stmt_counts,
             owner: owner.clone(),
-            project_file_mtimes,
+            read_at,
             vars,
             admin_allowed: uid == nix::unistd::geteuid().as_raw(),
             changes: tx,
@@ -276,21 +274,20 @@ impl Project {
         let _ = self.changes.send(relative);
     }
 
-    /// Tear the project down so the next request rebuilds it from the changed configuration.
-    /// Returns whether it did; an event this project already reflects is not acted on.
-    fn reload(&self, changed: &Path) -> bool {
-        // A change this project already read is not a reason to throw it away. Files are watched
-        // from before any project exists, so an event for the write that *created* this project's
-        // configuration can easily arrive just after it was loaded. The test is whether the mtime
-        // *differs* from the loaded snapshot, not whether it is newer: deploy tools like
-        // `rsync -a` preserve mtimes, so a change may well look older than this project.
-        let current = std::fs::metadata(changed).and_then(|m| m.modified()).ok();
-        if let Some((_, recorded)) = self.project_file_mtimes.iter().find(|(p, _)| p == changed) {
-            if *recorded == current {
-                return false;
-            }
-        }
+    /// Whether a changed file (relative to the project directory) was written after this project
+    /// was read. Files are watched from before any project exists, so the event for a write the
+    /// project was built from - its configuration, or a source file its services start from - can
+    /// easily arrive just after it was read. ctime rather than mtime, because deploy tools like
+    /// `rsync -a` set mtimes to whatever the source had; nothing sets a ctime but the kernel, from
+    /// the same coarse clock `read_at` was taken from. A file that is gone has changed.
+    fn changed_since_read(&self, relative: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::symlink_metadata(self.dir.join(relative))
+            .map_or(true, |m| (m.ctime(), m.ctime_nsec()) >= self.read_at)
+    }
 
+    /// Tear the project down so the next request rebuilds it from the changed configuration.
+    fn reload(&self, changed: &Path) {
         // Deregister before tearing down: the teardown is asynchronous, and until it happens this
         // project would keep serving with the old configuration.
         crate::server::deregister_project_by_dir(&self.dir);
@@ -307,7 +304,6 @@ impl Project {
         // startup: a configuration error should reach the log when it is written, not when
         // somebody happens to visit.
         crate::server::reload_project_by_dir(&self.dir);
-        true
     }
 
     /// Stop every server and wait for them to be gone. Signalling alone is not enough at
@@ -796,14 +792,11 @@ async fn apply_file_changes(
             paths.push(path);
         }
         let Some(project) = project.upgrade() else { return };
+        paths.retain(|path| project.changed_since_read(path));
 
-        // Ending the task only when the project was actually torn down matters: the batch may
-        // hold nothing but the (ignored) event for the write this project was built from, and a
-        // project must not lose its debouncer over that.
         if let Some(path) = paths.iter().find(|path| is_project_file(&project, path)) {
-            if project.reload(&project.dir.join(path)) {
-                return;
-            }
+            project.reload(&project.dir.join(path));
+            return;
         }
 
         // Each server decides for itself whether the change was any of its business.

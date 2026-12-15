@@ -1120,6 +1120,9 @@ To compile without HTTP/3 (QUIC) support and dependencies, use `cargo build --no
 
 ## Changelog
 
+2026-12-15 (3.1.1):
+  - **A service no longer restarts over a file written before its project was read.** The file watcher can report a write just after the project it belongs to was read, and a service starting at that moment was stopped and started again for a file it already had.
+
 2026-12-14 (3.1.0):
   - **A service is given at most `max_concurrent` requests at once** (default `16`), twice as many wait in line, and the rest get a `503` - so a site that is overrun sheds what it cannot handle instead of working on all of it at once and taking the machine's memory with it. A request counts until the service starts answering, so event streams, downloads and WebSockets take no place while they are open. An application with more than a handful of *long-polling* clients has to raise it (`0` is no limit).
   - **The systemd unit sets `OOMPolicy=continue`.** Containers live in webcentral's cgroup, and by default systemd answers the kernel killing one process there for want of memory by stopping the whole unit: one project running out of memory took webcentral and every other project down with it. An existing installation gets it by running `--systemd` again, or by adding the line under `[Service]` with `sudo systemctl edit webcentral` and restarting.
